@@ -214,6 +214,18 @@ class SyncService extends ChangeNotifier {
           );
         }
       }
+      // ERP antigo não envia a chave: mantém o valor do login (compatibilidade).
+      if (meta.containsKey('permitir_reabrir_pedido')) {
+        final permitirReabrir = meta['permitir_reabrir_pedido'] == true;
+        if (config.permitirReabrirPedido != permitirReabrir) {
+          config.permitirReabrirPedido = permitirReabrir;
+          configChanged = true;
+          AppLog.instance.info(
+            'sync',
+            'Reabrir pedido: ${permitirReabrir ? 'habilitado' : 'desabilitado'}',
+          );
+        }
+      }
       if (modoReais != null && config.descontoReaisItemModo != modoReais) {
         config.descontoReaisItemModo = modoReais;
         configChanged = true;
