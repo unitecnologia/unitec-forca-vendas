@@ -30,6 +30,7 @@ class SyncService extends ChangeNotifier {
 
   Timer? _timer;
   Future<void>? _inFlight;
+  bool _repetirAoTerminar = false;
   SyncStatus status = SyncStatus.idle;
   String? lastError;
   DateTime? lastSyncAt;
@@ -107,12 +108,22 @@ class SyncService extends ChangeNotifier {
 
   Future<void> syncNow() async {
     if (!config.isLoggedIn || _bloqueada) return;
-    if (_inFlight != null) return _inFlight!;
+    final emAndamento = _inFlight;
+    if (emAndamento != null) {
+      // Pedido salvo durante um ciclo em andamento: sem isso ele só seria enviado no
+      // próximo ciclo (~30s). Marca para repetir assim que o ciclo atual terminar.
+      _repetirAoTerminar = true;
+      return emAndamento;
+    }
     _inFlight = _syncNowInternal();
     try {
       await _inFlight;
     } finally {
       _inFlight = null;
+    }
+    if (_repetirAoTerminar) {
+      _repetirAoTerminar = false;
+      await syncNow();
     }
   }
 
