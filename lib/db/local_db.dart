@@ -601,6 +601,10 @@ class LocalDb {
       return outbox;
     }
 
+    return _pedidoFvCacheDoc(uuid);
+  }
+
+  Future<Map<String, dynamic>?> _pedidoFvCacheDoc(String uuid) async {
     final database = await db;
     final rows = await database.rawQuery(
       'SELECT p.*, c.nome_razao, c.apelido_fantasia, c.cpf_cnpj, c.rg_ie, c.endereco, c.numero AS cliente_numero, '
@@ -613,6 +617,93 @@ class LocalDb {
     );
 
     return rows.isEmpty ? null : rows.first;
+  }
+
+  static bool _extraTemReabertura(Object? extraJson) {
+    try {
+      final decoded = jsonDecode((extraJson ?? '').toString());
+      return decoded is Map && decoded['reabertura'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Reabertura salva neste aparelho e ainda não confirmada pelo ERP (aguardando envio).
+  static bool _reaberturaPendente(Map<String, dynamic>? outbox) {
+    if (outbox == null) return false;
+    final st = (outbox['status'] ?? '').toString();
+    return (st == 'pendente' || st == 'financeiro' || st == 'erro') &&
+        _extraTemReabertura(outbox['extra_json']);
+  }
+
+  Future<bool> temReaberturaPendente(String uuid) async {
+    final database = await db;
+    final rows = await database.query(
+      'outbox_orders',
+      columns: ['status', 'extra_json'],
+      where: 'uuid = ?',
+      whereArgs: [uuid],
+      limit: 1,
+    );
+    return rows.isNotEmpty && _reaberturaPendente(rows.first);
+  }
+
+  /// Documento para reabrir: a cópia do ERP (lock/pull) tem os dados atuais e completos;
+  /// a fila local só vale se a edição ainda não foi enviada (ou se o ERP não trouxe itens).
+  Future<Map<String, dynamic>?> orderForReabertura(String uuid) async {
+    final outbox = await outboxOrderByUuid(uuid);
+    if (_reaberturaPendente(outbox)) {
+      return outbox;
+    }
+
+    final cache = await _pedidoFvCacheDoc(uuid);
+    final itens = (cache?['itens_json'] ?? '').toString().trim();
+    if (cache != null && itens.isNotEmpty && itens != '[]') {
+      return cache;
+    }
+
+    return outbox ?? cache;
+  }
+
+  /// Encerrou a reabertura no ERP: o próximo envio não deve mais ir como reabertura.
+  Future<void> limparReaberturaOutbox(String uuid) async {
+    final database = await db;
+    final rows = await database.query(
+      'outbox_orders',
+      columns: ['extra_json'],
+      where: 'uuid = ?',
+      whereArgs: [uuid],
+      limit: 1,
+    );
+    if (rows.isEmpty || !_extraTemReabertura(rows.first['extra_json'])) return;
+
+    final extra = Map<String, dynamic>.from(
+      jsonDecode(rows.first['extra_json'].toString()) as Map,
+    )..remove('reabertura');
+    await database.update(
+      'outbox_orders',
+      {'extra_json': jsonEncode(extra)},
+      where: 'uuid = ?',
+      whereArgs: [uuid],
+    );
+  }
+
+  /// "Cancelar edição": descarta a edição salva e não enviada deste aparelho; o pedido
+  /// volta a ser exibido pela cópia do ERP. Sem cópia completa do ERP, só encerra a
+  /// reabertura e mantém o pedido como enviado.
+  Future<void> descartarReaberturaPendente(String uuid) async {
+    if (!await temReaberturaPendente(uuid)) return;
+
+    final cache = await _pedidoFvCacheDoc(uuid);
+    final itens = (cache?['itens_json'] ?? '').toString().trim();
+    final database = await db;
+    if (cache != null && itens.isNotEmpty && itens != '[]') {
+      await database.delete('outbox_orders', where: 'uuid = ?', whereArgs: [uuid]);
+      return;
+    }
+
+    await limparReaberturaOutbox(uuid);
+    await markOrder(uuid, 'enviado');
   }
 
   Future<void> upsertPedidoFvCache(Map<String, dynamic> row) async {

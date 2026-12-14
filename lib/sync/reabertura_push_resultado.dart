@@ -6,6 +6,7 @@ class ReaberturaPushDecisao {
     required this.contarEnviado,
     required this.contarErro,
     this.erro,
+    this.descartarEdicao = false,
   });
 
   final String statusLocal;
@@ -13,7 +14,17 @@ class ReaberturaPushDecisao {
   final bool contarEnviado;
   final bool contarErro;
   final String? erro;
+
+  /// O ERP liberou o bloqueio (ou ele é de outro aparelho): a edição local não enviada é descartada.
+  final bool descartarEdicao;
 }
+
+/// Código devolvido pelo ERP quando a edição enviada não tem mais o bloqueio (ex.: liberada pelo administrador).
+const codigoEdicaoLiberada = 'fv_edicao_liberada';
+
+/// Aviso ao vendedor quando a edição local é descartada por esse motivo.
+const msgEdicaoLiberada =
+    'A edição deste pedido foi liberada pelo administrador. As alterações locais não foram aplicadas.';
 
 /// Define o que fazer com a outbox após o ACK do ERP.
 ReaberturaPushDecisao decidirReaberturaPush({
@@ -22,7 +33,18 @@ ReaberturaPushDecisao decidirReaberturaPush({
   required bool reaberturaLocal,
   String? situacao,
   String? erroServidor,
+  String? codigo,
 }) {
+  if (reaberturaLocal && codigo == codigoEdicaoLiberada) {
+    return const ReaberturaPushDecisao(
+      statusLocal: 'enviado',
+      liberarLockLocal: true,
+      contarEnviado: false,
+      contarErro: false,
+      descartarEdicao: true,
+    );
+  }
+
   if (duplicado && reaberturaLocal) {
     return const ReaberturaPushDecisao(
       statusLocal: 'pendente',

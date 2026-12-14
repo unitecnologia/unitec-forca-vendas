@@ -10,6 +10,7 @@ import 'screens/connect_screen.dart';
 import 'screens/home_screen.dart';
 import 'screens/login_screen.dart';
 import 'screens/waiting_approval_screen.dart';
+import 'sync/reabertura_push_resultado.dart';
 import 'update/app_updater.dart';
 import 'update/update_dialog.dart';
 
@@ -62,6 +63,14 @@ class _UnitecForcaVendasAppState extends State<UnitecForcaVendasApp>
           ?..hideCurrentSnackBar()
           ..showSnackBar(const SnackBar(
             content: Text('Base local apagada por autorização do retaguarda. Entre novamente.'),
+            duration: Duration(seconds: 8),
+          ));
+      }
+      ..onEdicaoLiberada = () {
+        _messengerKey.currentState
+          ?..hideCurrentSnackBar()
+          ..showSnackBar(const SnackBar(
+            content: Text(msgEdicaoLiberada),
             duration: Duration(seconds: 8),
           ));
       }

@@ -60,14 +60,57 @@ void main() {
       expect(d.statusLocal, 'erro');
       expect(d.liberarLockLocal, isFalse);
     });
+
+    test('bloqueio liberado no ERP descarta a edição local (não retenta, sem erro)', () {
+      final d = decidirReaberturaPush(
+        status: 'erro',
+        duplicado: false,
+        reaberturaLocal: true,
+        erroServidor: 'Edição liberada no ERP',
+        codigo: codigoEdicaoLiberada,
+      );
+      expect(d.descartarEdicao, isTrue);
+      expect(d.liberarLockLocal, isTrue);
+      expect(d.statusLocal, 'enviado');
+      expect(d.contarErro, isFalse);
+      expect(d.contarEnviado, isFalse);
+    });
+
+    test('mensagem ao vendedor quando a edição é liberada pelo administrador', () {
+      expect(msgEdicaoLiberada,
+          'A edição deste pedido foi liberada pelo administrador. As alterações locais não foram aplicadas.');
+    });
+
+    test('código de edição liberada sem reabertura local não descarta nada', () {
+      final d = decidirReaberturaPush(
+        status: 'erro',
+        duplicado: false,
+        reaberturaLocal: false,
+        erroServidor: 'Edição liberada no ERP',
+        codigo: codigoEdicaoLiberada,
+      );
+      expect(d.descartarEdicao, isFalse);
+      expect(d.statusLocal, 'erro');
+    });
+
+    test('erro comum não descarta a edição', () {
+      final d = decidirReaberturaPush(
+        status: 'erro',
+        duplicado: false,
+        reaberturaLocal: true,
+        erroServidor: 'Preço inválido',
+      );
+      expect(d.descartarEdicao, isFalse);
+      expect(d.statusLocal, 'pendente');
+    });
   });
 
   group('situacaoPermiteReabrir', () {
-    test('permite pendente / confirmado / financeiro / aguardando', () {
+    test('permite pendente / confirmado / financeiro (igual ao ERP)', () {
       expect(situacaoPermiteReabrir('pendente'), isTrue);
       expect(situacaoPermiteReabrir('confirmado'), isTrue);
       expect(situacaoPermiteReabrir('financeiro'), isTrue);
-      expect(situacaoPermiteReabrir('aguardando'), isTrue);
+      expect(situacaoPermiteReabrir('aguardando'), isFalse);
     });
 
     test('bloqueia faturado e cancelado', () {

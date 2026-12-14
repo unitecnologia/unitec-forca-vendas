@@ -185,6 +185,13 @@ class _NovoPedidoScreenState extends State<NovoPedidoScreen>
   String? _orcamentoOrigemNumero;
   String? _numeroPreservado;
   String? _numeroPedidoPreservado;
+  /// Data de abertura original (reabertura não muda a data do pedido na lista).
+  String? _criadoEmOriginal;
+  /// Pix já pago neste pedido (reabertura): não gera nova cobrança e o total não pode mudar.
+  int? _pixCobrancaIdPago;
+  double? _pixValorPago;
+
+  bool get _temPixPago => _reabrindo && _pixValorPago != null;
 
   bool get _reabrindo =>
       widget.reabrindo &&
@@ -276,7 +283,11 @@ class _NovoPedidoScreenState extends State<NovoPedidoScreen>
   }
 
   Future<void> _carregarDocumento(String uuid) async {
-    final doc = await _db.orderForPdf(uuid);
+    // Reabertura parte do pedido como está no ERP (cópia do lock/pull); os demais usos
+    // (ver, converter orçamento) seguem pela fila local, como antes.
+    final doc = widget.reabrindo
+        ? await _db.orderForReabertura(uuid)
+        : await _db.orderForPdf(uuid);
     if (!mounted) return;
     if (doc == null) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -352,6 +363,15 @@ class _NovoPedidoScreenState extends State<NovoPedidoScreen>
       final nPed = (doc['numero_pedido'] ?? '').toString().trim();
       _numeroPreservado = nDav.isNotEmpty ? nDav : null;
       _numeroPedidoPreservado = nPed.isNotEmpty ? nPed : null;
+      final criado = (doc['created_at'] ?? '').toString().trim();
+      _criadoEmOriginal = criado.isNotEmpty ? criado : null;
+    }
+
+    // Pix pago no pedido original (resposta do bloqueio / edição anterior): preservado na reabertura.
+    if (_reabrindo && extra['pix_pago'] == true) {
+      _pixCobrancaIdPago = _asInt(extra['pix_cobranca_id']);
+      _pixValorPago = (extra['pix_valor'] as num?)?.toDouble() ??
+          (doc['total'] as num?)?.toDouble();
     }
 
     final frete = (extra['frete'] as num?)?.toDouble() ?? 0;
@@ -1063,6 +1083,36 @@ class _NovoPedidoScreenState extends State<NovoPedidoScreen>
       return;
     }
 
+    // Reabertura de pedido já pago no Pix: nunca gera nova cobrança (pagamento duplicado).
+    // Mantém o Pix pago e exige o mesmo valor e a mesma forma de pagamento.
+    if (_tipo == 'pedido' && _temPixPago) {
+      final pago = _pixValorPago!;
+      if (!_isFormaPix() || (_total - pago).abs() > 0.05) {
+        if (mounted) setState(() => _salvando = false);
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Pedido já pago via Pix (${brMoney(pago)}). Mantenha a forma Pix e o total '
+              'igual ao valor pago, ou cancele a edição.',
+            ),
+          ),
+        );
+        return;
+      }
+      await _persistirPedido(
+        uuid: _pedidoUuid,
+        lat: lat,
+        lng: lng,
+        pixExtra: {
+          'pix_pago': true,
+          'pix_cobranca_id': _pixCobrancaIdPago,
+          'pix_valor': pago,
+        },
+      );
+      return;
+    }
+
     // Pedido pago no Pix: tenta QR só se a API PIX estiver habilitada no ERP.
     if (_tipo == 'pedido' && _isFormaPix()) {
       final state = context.read<AppState>();
@@ -1113,6 +1163,14 @@ class _NovoPedidoScreenState extends State<NovoPedidoScreen>
       // Qualquer erro de PIX (desabilitado, token, rede…): grava o pedido.
       final msg = e is ApiException ? e.message : e.toString();
       final code = e is ApiException ? e.code : null;
+      if (code == 'pix_ja_pago') {
+        // O ERP já recebeu o Pix deste pedido: não cobra de novo nem grava sem o Pix.
+        setState(() => _salvando = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('$msg Cancele a edição e reabra o pedido para atualizar os dados.')),
+        );
+        return;
+      }
       if (code == 'pix_desabilitado' ||
           msg.toLowerCase().contains('desabilitad')) {
         final cfg = context.read<AppState>().config;
@@ -1209,7 +1267,8 @@ class _NovoPedidoScreenState extends State<NovoPedidoScreen>
       'latitude': lat,
       'longitude': lng,
       'itens_json': itensJson,
-      'created_at': DateTime.now().toUtc().toIso8601String(),
+      'created_at': (_reabrindo ? _criadoEmOriginal : null) ??
+          DateTime.now().toUtc().toIso8601String(),
       'status': _creditoAlerta != null ? 'financeiro' : 'pendente',
       'erro': null,
       // Reabertura: mantém DAV/número local até o push confirmar os mesmos valores.

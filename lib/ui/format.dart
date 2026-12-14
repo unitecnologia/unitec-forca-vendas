@@ -102,13 +102,15 @@ double estoqueDisponivel(Map<String, dynamic> p) {
   return estoqueAtual(p) - estoqueReservado(p);
 }
 
-/// Situações em que o app pode reabrir/editar pedido (ainda não faturado / não cancelado).
+/// Situações em que o app pode reabrir/editar pedido. Mesma lista do ERP
+/// (`ForcaVendasTelaVendaService::situacoesEditaveis`): pendente, financeiro e confirmado.
 bool situacaoPermiteReabrir(String? situacao, {String? statusLocal}) {
   final s = (situacao ?? '').trim().toLowerCase();
-  if (s == 'faturado' || s == 'cancelado') return false;
-  if (s == 'pendente' || s == 'confirmado' || s == 'financeiro' || s == 'aguardando') {
+  if (s == 'pendente' || s == 'confirmado' || s == 'financeiro') {
     return true;
   }
+  // Qualquer outra situação conhecida (faturado, cancelado, aguardando...) não reabre.
+  if (s.isNotEmpty) return false;
   final st = (statusLocal ?? '').trim().toLowerCase();
   return st == 'enviado' || st == 'financeiro';
 }

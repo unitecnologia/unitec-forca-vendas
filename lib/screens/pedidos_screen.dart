@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../api/api_client.dart';
 import '../app_state.dart';
 import '../db/local_db.dart';
 import '../documents/pedido_document_actions.dart';
@@ -39,8 +40,13 @@ class _PedidosScreenState extends State<PedidosScreen> {
 
     final outbox = await _db.query(
       'SELECT o.uuid, o.numero, o.numero_pedido, o.total, o.status, o.erro, o.created_at, '
-      'o.tipo, c.nome_razao '
+      'o.tipo, c.nome_razao, '
+      // Situação e bloqueios vêm da cópia do ERP (pull/lock); a fila local não os conhece.
+      'p.situacao AS situacao_erp, p.em_edicao_fv, p.em_edicao_erp, '
+      "CASE WHEN o.extra_json LIKE '%\"reabertura\":true%' "
+      "AND o.status IN ('pendente', 'financeiro', 'erro') THEN 1 ELSE 0 END AS reabertura_pendente "
       'FROM outbox_orders o LEFT JOIN customers c ON c.id = o.cliente_id '
+      'LEFT JOIN pedidos_fv_cache p ON p.uuid = o.uuid '
       '$whereOutbox ORDER BY o.created_at DESC, CAST(o.numero AS INTEGER) DESC LIMIT 300',
       args,
     );
@@ -98,11 +104,12 @@ class _PedidosScreenState extends State<PedidosScreen> {
         'numero_pedido': o['numero_pedido'],
         'total': o['total'],
         'status': o['status'],
-        'situacao': null,
+        'situacao': o['situacao_erp'],
         'erro': o['erro'],
         'created_at': o['created_at'],
-        'em_edicao_fv': false,
-        'em_edicao_erp': false,
+        'em_edicao_fv': o['em_edicao_fv'] == 1 || o['em_edicao_fv'] == true,
+        'em_edicao_erp': o['em_edicao_erp'] == 1 || o['em_edicao_erp'] == true,
+        'reabertura_pendente': o['reabertura_pendente'] == 1,
       });
     }
     for (final p in pedidosFvCache) {
@@ -326,6 +333,8 @@ class _PedidosScreenState extends State<PedidosScreen> {
     final status = (row['status'] ?? '').toString();
     // Só pedidos já confirmados no ERP (não rascunho/pendente de envio).
     if (status == 'pendente' || status == 'erro' || status == 'rascunho') return false;
+    // Edição reaberta já salva e ainda não confirmada pelo ERP: aguarda o envio.
+    if (row['reabertura_pendente'] == true) return false;
     if (row['em_edicao_erp'] == true) return false;
     return situacaoPermiteReabrir(
       row['situacao']?.toString(),
@@ -333,11 +342,46 @@ class _PedidosScreenState extends State<PedidosScreen> {
     );
   }
 
+  /// Mensagem curta para falha de lock/unlock (sem conexão x resposta do ERP).
+  String _msgErroEdicao(Object e, String semConexao) {
+    final msg = e is ApiException ? e.message : e.toString();
+    final baixo = msg.toLowerCase();
+    return msg.contains('Timeout') ||
+            baixo.contains('socket') ||
+            baixo.contains('connection') ||
+            baixo.contains('clientexception')
+        ? semConexao
+        : msg;
+  }
+
   Future<void> _cancelarEdicaoPedido(String uuid) async {
     final state = context.read<AppState>();
+
+    // Edição salva neste aparelho e ainda não enviada: cancelar descarta essas alterações.
+    if (await _db.temReaberturaPendente(uuid)) {
+      if (!mounted) return;
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Cancelar edição'),
+          content: const Text(
+            'As alterações salvas neste aparelho e ainda não enviadas serão descartadas '
+            'e o pedido será liberado no ERP.',
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Voltar')),
+            TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Descartar')),
+          ],
+        ),
+      );
+      if (ok != true || !mounted) return;
+    }
+
     try {
+      // O bloqueio só é liberado localmente depois da confirmação do ERP.
       await state.api.unlockEdicaoPedido(uuid);
       await _db.setEmEdicaoFv(uuid, false);
+      await _db.descartarReaberturaPendente(uuid);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Edição liberada no ERP.')),
@@ -346,7 +390,12 @@ class _PedidosScreenState extends State<PedidosScreen> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(e.toString())),
+        SnackBar(
+          content: Text(_msgErroEdicao(
+            e,
+            'É necessário conexão com o ERP para cancelar a edição do pedido.',
+          )),
+        ),
       );
     }
   }
@@ -367,21 +416,27 @@ class _PedidosScreenState extends State<PedidosScreen> {
     final jaBloqueadoLocal = await _db.isEmEdicaoFv(uuid);
     if (!jaBloqueadoLocal) {
       try {
-        await state.api.lockEdicaoPedido(uuid);
+        final lock = await state.api.lockEdicaoPedido(uuid);
+        // O ERP devolve o pedido como está sob o bloqueio (dados atuais e completos):
+        // a reabertura parte dessa cópia, não de uma cópia local antiga.
+        final pedido = lock['pedido'];
+        if (pedido is Map) {
+          await _db.upsertPedidoFvCache(SyncService.mapPedidoFvCacheRow({
+            ...Map<String, dynamic>.from(pedido),
+            'em_edicao_fv': true,
+            'em_edicao_erp': false,
+          }));
+        }
         await _db.setEmEdicaoFv(uuid, true);
         await _db.setEmEdicaoErp(uuid, false);
       } catch (e) {
         if (!mounted) return;
-        final msg = e.toString();
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(
-              msg.contains('Timeout') ||
-                      msg.toLowerCase().contains('socket') ||
-                      msg.toLowerCase().contains('connection')
-                  ? 'É necessário conexão com o ERP para iniciar a edição do pedido.'
-                  : msg,
-            ),
+            content: Text(_msgErroEdicao(
+              e,
+              'É necessário conexão com o ERP para iniciar a edição do pedido.',
+            )),
           ),
         );
         return;

@@ -45,6 +45,9 @@ class SyncService extends ChangeNotifier {
   /// ERP recusou a sessão pelo vínculo do aparelho: o app encerra a sessão local.
   Future<void> Function(ApiException e)? sessaoRecusada;
 
+  /// Edição local descartada porque o administrador liberou o bloqueio no ERP (avisa o vendedor).
+  VoidCallback? edicaoLiberada;
+
   bool get _bloqueada => bloqueada?.call() ?? false;
 
   void _checarBloqueio() {
@@ -606,6 +609,7 @@ class SyncService extends ChangeNotifier {
     final results = (resp['results'] as List<dynamic>? ?? []);
     var enviados = 0;
     var comErro = 0;
+    var edicoesLiberadas = 0;
     for (final res in results) {
       final m = Map<String, dynamic>.from(res as Map);
       final uuid = m['uuid']?.toString();
@@ -619,7 +623,21 @@ class SyncService extends ChangeNotifier {
         reaberturaLocal: reaberturaLocal,
         situacao: m['situacao']?.toString(),
         erroServidor: m['erro']?.toString(),
+        codigo: m['codigo']?.toString(),
       );
+
+      if (dec.descartarEdicao) {
+        edicoesLiberadas++;
+        // Bloqueio liberado no ERP (ex.: administrador): a edição salva neste aparelho não vale
+        // mais. Descarta e volta a mostrar o pedido como está no ERP (o próximo pull o atualiza).
+        await _db.descartarReaberturaPendente(uuid);
+        await _db.setEmEdicaoFv(uuid, false);
+        AppLog.instance.warn(
+          'sync',
+          'Edição do pedido descartada: ${m['erro'] ?? 'bloqueio liberado no ERP'}',
+        );
+        continue;
+      }
 
       await _db.markOrder(
         uuid,
@@ -634,10 +652,13 @@ class SyncService extends ChangeNotifier {
       );
       if (dec.liberarLockLocal) {
         await _db.setEmEdicaoFv(uuid, false);
+        // Reabertura concluída: reenvios seguintes voltam a ser idempotentes (duplicado).
+        await _db.limparReaberturaOutbox(uuid);
       }
       if (dec.contarEnviado) enviados++;
       if (dec.contarErro) comErro++;
     }
+    if (edicoesLiberadas > 0) edicaoLiberada?.call();
     if (comErro > 0) {
       AppLog.instance.warn('sync', 'Pedidos: $enviados enviado(s), $comErro com erro');
     } else if (enviados > 0) {
@@ -752,6 +773,8 @@ class SyncService extends ChangeNotifier {
     }
 
     final extra = <String, dynamic>{
+      // Dados do cabeçalho enviados pelo ERP (tabela de preços, frete, transportadora, prazo...).
+      if (row['extra'] is Map) ...Map<String, dynamic>.from(row['extra'] as Map),
       if (row['forma_pagamento'] != null) 'forma_pagamento': row['forma_pagamento'],
       if (row['condicao_pagamento'] != null) 'condicao_pagamento': row['condicao_pagamento'],
       if (row['percentual_desconto'] != null) 'percentual_desconto': row['percentual_desconto'],

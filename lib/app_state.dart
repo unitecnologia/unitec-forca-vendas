@@ -24,7 +24,8 @@ class AppState extends ChangeNotifier {
     sync = SyncService(config, api)
       ..bloqueada = (() => resetBloqueando)
       ..verificarReset = _verificarResetNaSync
-      ..sessaoRecusada = _encerrarSessaoRecusada;
+      ..sessaoRecusada = _encerrarSessaoRecusada
+      ..edicaoLiberada = (() => onEdicaoLiberada?.call());
   }
 
   /// Restaura sessão persistida (sync periódica após reabrir o app).
@@ -62,6 +63,9 @@ class AppState extends ChangeNotifier {
 
   /// UI: avisa que a base foi apagada e o app voltou ao login.
   VoidCallback? onResetConcluido;
+
+  /// Edição local de pedido descartada porque o administrador liberou o bloqueio no ERP.
+  VoidCallback? onEdicaoLiberada;
 
   bool _resetExecutando = false;
   Timer? _resetRetry;
